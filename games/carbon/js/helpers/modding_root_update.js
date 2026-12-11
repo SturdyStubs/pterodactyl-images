@@ -4,19 +4,31 @@ const { spawnSync } = require('node:child_process');
 const { Info } = require('./messages');
 const { normalizePlatform } = require('./framework');
 
-function moveContents(source, target) {
+function moveContents(source, target, includeHidden = false) {
   let entries;
   try {
-    entries = fs.readdirSync(source).filter((name) => !name.startsWith('.'));
+    entries = fs.readdirSync(source, { withFileTypes: true });
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
     return;
   }
-  if (!entries.length) return;
+
   fs.mkdirSync(target, { recursive: true });
-  const result = spawnSync('mv', ['-f', '--', ...entries.map((name) => path.join(source, name)), target + path.sep], { stdio: 'inherit' });
-  if (result.error || result.status !== 0) {
-    throw new Error('Could not move framework files to ' + target);
+  if (fs.realpathSync(source) === fs.realpathSync(target)) return;
+
+  for (const entry of entries) {
+    if (!includeHidden && entry.name.startsWith('.')) continue;
+    const from = path.join(source, entry.name);
+    const to = path.join(target, entry.name);
+    if (entry.isDirectory() && fs.lstatSync(to, { throwIfNoEntry: false })?.isDirectory()) {
+      moveContents(from, to, true);
+      fs.rmdirSync(from);
+    } else {
+      const result = spawnSync('mv', ['-fT', '--', from, to], { stdio: 'inherit' });
+      if (result.error || result.status !== 0) {
+        throw new Error('Could not move framework files to ' + target);
+      }
+    }
   }
 }
 
