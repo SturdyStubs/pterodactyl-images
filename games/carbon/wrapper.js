@@ -36,8 +36,8 @@ if (preload) env.AIO_RUST_LD_PRELOAD = preload;
 const gameStartup = preload ? 'LD_PRELOAD="$AIO_RUST_LD_PRELOAD" ' + startup : startup;
 
 const usePty = monoLogging && !preventFd;
-// Ferrite sends some engine and framework output only to its native logfile.
-const nativeLog = env.RUST_BRANCH === 'new-engine' && env.AIO_GAME_LOG;
+// Follow the resolved Rust logfile alongside stdout on every branch.
+const nativeLog = env.AIO_GAME_LOG;
 const gameLog = nativeLog ? prepareGameLog(nativeLog) : null;
 const nativePath = nativeLog ? path.resolve(nativeLog) : null;
 console.log('Starting Rust...');
@@ -73,33 +73,39 @@ function redact(text) {
 
 function writeLog(line, output, record = true) {
   const safe = redact(line) + '\n';
-  output.write(safe);
+  // Bound each console line so a plugin dump cannot overrun Wings' log scanner.
+  for (const part of safe.split('\n').slice(0, -1)) {
+    const chunks = part.length <= 8192 ? [part] : part.match(/.{1,8192}/gsu);
+    for (const chunk of chunks) output.write(chunk + '\n');
+  }
   if (record) {
     latestLog?.write(safe);
     monoLog?.write(safe);
   }
 }
 
-// The two native sources can report the same line at slightly different times.
-const recentNativeLines = new Map();
-function nativeLine(line, output, source) {
-  if (gameLog) {
-    const key = line.replace(/^\d{2}:\d{2}:\d{2}\.\d+\s+/, '').trim();
-    if (key) {
-      const now = Date.now();
-      const other = recentNativeLines.get(key);
-      if (other && other.source !== source && now - other.time < 3000) {
-        recentNativeLines.delete(key);
-        return;
-      }
-      recentNativeLines.delete(key);
-      recentNativeLines.set(key, { source, time: now });
-      if (recentNativeLines.size > 2048) recentNativeLines.delete(recentNativeLines.keys().next().value);
+// Count matching messages per source. Preserve repeated events while
+// suppressing copies from Rust's streams, logfile and WebRCON.
+const recentLines = new Map();
+function serverLine(line, output, source) {
+  const key = line.replace(/^\d{2}:\d{2}:\d{2}\.\d+\s+/, '').trim();
+  if (key) {
+    const now = Date.now();
+    let recent = recentLines.get(key);
+    if (!recent || now - recent.time >= 3000) {
+      recent = { time: now, counts: {}, shown: 0 };
+      recentLines.delete(key);
+      recentLines.set(key, recent);
+      if (recentLines.size > 2048) recentLines.delete(recentLines.keys().next().value);
     }
+    const count = (recent.counts[source] ?? 0) + 1;
+    recent.counts[source] = count;
+    if (count <= recent.shown) return;
+    recent.shown = count;
   }
   writeLog(line, output, source !== 'file');
 }
-const finishGameLog = gameLog?.follow((line) => nativeLine(line, process.stdout, 'file'));
+const finishGameLog = gameLog?.follow((line) => serverLine(line, process.stdout, 'file'));
 
 // Keep Rust's own streams attached even after RCON connects. Filter individual
 // lines so a warning cannot disappear alongside unrelated startup output.
@@ -110,14 +116,15 @@ for (const [input, output] of [[game.stdout, process.stdout], [game.stderr, proc
       if (line === lastProgress) return;
       lastProgress = line;
     }
-    nativeLine(line, output, 'stream');
+    serverLine(line, output, 'stream');
   });
 }
 
 const commandIdentifier = 1;
-function send(command) {
+const probeIdentifier = 2;
+function send(command, identifier = commandIdentifier) {
   if (!isConnected()) return false;
-  socket.send(JSON.stringify({ Identifier: commandIdentifier, Message: command, Name: 'WebRcon' }), (error) => {
+  socket.send(JSON.stringify({ Identifier: identifier, Message: command, Name: 'WebRcon' }), (error) => {
     if (error && !stopping) console.error('Could not send command over RCON.');
   });
   return true;
@@ -205,13 +212,20 @@ function connect() {
   socket.on('open', () => {
     console.log(connectedBefore ? 'Reconnected to RCON.' : 'Connected to RCON. Waiting for Rust to finish starting...');
     connectedBefore = true;
+    // Older Rust builds need an initial request to start delivering console output.
+    send('status', probeIdentifier);
   });
   socket.on('message', (payload) => {
     try {
       const reply = JSON.parse(payload.toString());
-      // Unsolicited RCON broadcasts duplicate messages already in Rust's output.
-      if (reply?.Identifier !== commandIdentifier || typeof reply.Message !== 'string' || !reply.Message) return;
-      writeLog(reply.Message, process.stdout);
+      if (typeof reply?.Message !== 'string' || !reply.Message || reply.Identifier === probeIdentifier) return;
+      if (reply.Identifier === commandIdentifier) {
+        writeLog(reply.Message, process.stdout);
+        return;
+      }
+      for (const line of reply.Message.replace(/\r\n/g, '\n').replace(/\n$/, '').split('\n')) {
+        serverLine(line, process.stdout, 'rcon');
+      }
     } catch {
       console.error('Ignoring an invalid RCON message.');
     }
