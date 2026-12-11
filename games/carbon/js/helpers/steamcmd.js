@@ -9,17 +9,6 @@ function deleteSteamApps() {
   try { fs.rmSync('/home/container/steamapps', { recursive: true, force: true }); } catch {}
 }
 
-function frameworkFlag() {
-  // Prefer VERSION when provided; fall back to legacy FRAMEWORK detection
-  const branch = getServerBranch();
-  return `-beta ${branch}`;
-}
-
-function frameworkBranch() {
-  // Directly return the computed branch (public|staging|aux01|aux02|aux03)
-  return getServerBranch();
-}
-
 function getDownloadMethod() {
   const raw = (process.env.DOWNLOAD_METHOD || process.env.download_method || 'SteamCMD').toString();
   const method = raw.trim().toLowerCase();
@@ -58,7 +47,7 @@ async function ensureDepotDownloader() {
 async function DepotDownloader_Validate() {
   Debug('Inside Function: DepotDownloader_Validate()');
   await ensureDepotDownloader();
-  const branch = frameworkBranch();
+  const branch = getServerBranch();
   const label = `${branch.toUpperCase()} Files`;
   Info(`Downloading ${label} - Validation On!`);
   const args = ['-app', '258550', '-dir', '/home/container', '-branch', branch, '-validate'];
@@ -68,7 +57,7 @@ async function DepotDownloader_Validate() {
 async function DepotDownloader_No_Validation() {
   Debug('Inside Function: DepotDownloader_No_Validation()');
   await ensureDepotDownloader();
-  const branch = frameworkBranch();
+  const branch = getServerBranch();
   const label = `${branch.toUpperCase()} Files`;
   Info(`Downloading ${label} - Validation Off!`);
   const args = ['-app', '258550', '-dir', '/home/container', '-branch', branch];
@@ -84,10 +73,9 @@ async function SteamCMD_Validate() {
   }
   // Default: SteamCMD
   deleteSteamApps();
-  const flag = frameworkFlag();
-  const label = flag ? `${flag.replace('-beta ', 'Aux').toUpperCase()} Files` : 'Default Files';
-  Info(`Downloading ${label} - Validation On!`);
-  await spawnStreaming('./steamcmd/steamcmd.sh', ['+force_install_dir', '/home/container', '+login', 'anonymous', '+app_update', '258550', ...flag.split(' ').filter(Boolean), 'validate', '+quit'], { cwd: '/home/container' });
+  const branch = getServerBranch();
+  Info(`Downloading ${branch.toUpperCase()} Files - Validation On!`);
+  await spawnStreaming('./steamcmd/steamcmd.sh', ['+force_install_dir', '/home/container', '+login', 'anonymous', '+app_update', '258550', '-beta', branch, 'validate', '+quit'], { cwd: '/home/container' });
 }
 
 async function SteamCMD_No_Validation() {
@@ -98,10 +86,9 @@ async function SteamCMD_No_Validation() {
     return;
   }
   // Default: SteamCMD
-  const flag = frameworkFlag();
-  const label = flag ? `${flag.replace('-beta ', 'Aux').toUpperCase()} Files` : 'Default Files';
-  Info(`Downloading ${label} - Validation Off!`);
-  await spawnStreaming('./steamcmd/steamcmd.sh', ['+force_install_dir', '/home/container', '+login', 'anonymous', '+app_update', '258550', ...flag.split(' ').filter(Boolean), '+quit'], { cwd: '/home/container' });
+  const branch = getServerBranch();
+  Info(`Downloading ${branch.toUpperCase()} Files - Validation Off!`);
+  await spawnStreaming('./steamcmd/steamcmd.sh', ['+force_install_dir', '/home/container', '+login', 'anonymous', '+app_update', '258550', '-beta', branch, '+quit'], { cwd: '/home/container' });
 }
 
 module.exports = { SteamCMD_Validate, SteamCMD_No_Validation };

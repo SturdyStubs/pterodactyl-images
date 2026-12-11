@@ -25,7 +25,7 @@
 ####
 
 # Builder stage: compile LD_PRELOAD shim
-FROM debian:bookworm-slim AS builder
+FROM debian:trixie-slim AS builder
 ENV         DEBIAN_FRONTEND=noninteractive
 RUN         apt-get update \
             && apt-get install -y --no-install-recommends gcc libc6-dev ca-certificates \
@@ -36,7 +36,7 @@ RUN         mkdir -p /out \
             && strip /out/libkeepstdio.so
 
 # Final stage
-FROM        --platform=$TARGETOS/$TARGETARCH debian:bookworm-slim
+FROM        --platform=$TARGETOS/$TARGETARCH debian:trixie-slim
 
 LABEL       author="SturdyStubs" maintainer="BippyMiester"
 LABEL       org.opencontainers.image.source="https://github.com/SturdyStubs/pterodactyl-images"
@@ -54,6 +54,9 @@ RUN         dpkg --add-architecture i386 \
                 iproute2 \
                 tzdata \
                 libgdiplus \
+                libicu76 \
+                libssl3t64 \
+                libgssapi-krb5-2 \
                 util-linux \
                 libsdl2-2.0-0:i386 \
                 lib32gcc-s1 \

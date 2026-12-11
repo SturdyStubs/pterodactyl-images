@@ -14,6 +14,19 @@ async function updateCarbon(modifiedStartup) {
   Debug('Inside /sections/update_carbon.js');
   Debug('Trying to update Carbon...');
 
+  if (process.env.FRAMEWORK === 'carbon-ferrite') {
+    const rustExecutable = /^\.\/RustDedicated(?=\s|$)/;
+    if (!rustExecutable.test(modifiedStartup) && !/^\.\/RustCarbonDedicated(?=\s|$)/.test(modifiedStartup)) {
+      throw new Error('Carbon on new-engine requires a startup command beginning with ./RustDedicated or ./RustCarbonDedicated.');
+    }
+    if (process.env.FRAMEWORK_UPDATE === '1') {
+      Info('Updating Carbon Edge 3.0 for Ferrite...');
+      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/edge_3.0_build/Carbon.Linux.Debug.Ferrite.tar.gz');
+      Success('Done updating Carbon for Ferrite!');
+    }
+    return modifiedStartup.replace(rustExecutable, './RustCarbonDedicated');
+  }
+
   if (process.env.FRAMEWORK_UPDATE === '1') {
     const fw = process.env.FRAMEWORK || '';
     if (fw === 'carbon') {

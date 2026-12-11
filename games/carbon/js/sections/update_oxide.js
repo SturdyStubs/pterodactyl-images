@@ -16,7 +16,10 @@ async function updateOxide() {
       const branch = getServerBranch();
       let url = 'https://github.com/OxideMod/Oxide.Rust/releases/latest/download/Oxide.Rust-linux.zip';
       let label = 'uMod';
-      if (branch === 'staging') {
+      if (branch === 'new-engine') {
+        url = 'https://downloads.oxidemod.com/artifacts/Oxide.Rust/ferrite/Oxide.Rust-linux.zip';
+        label = 'Oxide for Ferrite';
+      } else if (branch === 'staging') {
         url = 'https://downloads.oxidemod.com/artifacts/Oxide.Rust/staging/Oxide.Rust-linux.zip';
         label = 'uMod Staging';
       } else if (branch === 'aux01-staging') {
@@ -27,9 +30,11 @@ async function updateOxide() {
       await fetchToFile(url, '/home/container/umod.zip');
       await spawnStreaming('unzip', ['-o', '-q', 'umod.zip'], { cwd: '/home/container' });
       try { fs.unlinkSync('/home/container/umod.zip'); } catch {}
-      Check_Modding_Root_Folder();
-      Info('Done updating uMod!');
-      Info("If you intend to use a different folder name, you'll need to wait until the server boots and the oxide folder is created to rename it.");
+      if (branch !== 'new-engine') {
+        Check_Modding_Root_Folder();
+        Info("If you intend to use a different folder name, you'll need to wait until the server boots and the oxide folder is created to rename it.");
+      }
+      Info(`Done updating ${label}!`);
     } else {
       Debug(`Framework is set to ${process.env.FRAMEWORK}, skipping Oxide Update!`);
     }

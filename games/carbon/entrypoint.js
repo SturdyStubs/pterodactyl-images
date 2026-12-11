@@ -24,13 +24,16 @@ const { spawn } = require('child_process');
     // cd /home/container
     process.chdir('/home/container');
 
-    // Normalize FRAMEWORK/VERSION into effective values (backward-compatible)
-    applyFrameworkEnv();
-    // Validate split selections (e.g., Oxide does not support aux branches)
+    // Validate user selections before normalizing them for runtime use.
     const valid = validateFrameworkVersion();
     if (!valid.ok) {
       Error(valid.message, 1);
       return;
+    }
+
+    applyFrameworkEnv();
+    if (process.env.RUST_BRANCH === 'new-engine' && process.env.FRAMEWORK.endsWith('-ferrite') && !process.env.MODDING_ROOT) {
+      process.env.MODDING_ROOT = process.env.FRAMEWORK.replace(/-ferrite$/, '');
     }
 
     // App public IP fix
@@ -67,7 +70,9 @@ const { spawn } = require('child_process');
     console.timeEnd('update_carbon');
 
     // Extension downloader
-    if ((process.env.FRAMEWORK || '') !== 'vanilla') {
+    if (process.env.RUST_BRANCH === 'new-engine') {
+      Info('Skipping automatic downloads of legacy extensions on the new-engine branch.');
+    } else if ((process.env.FRAMEWORK || '') !== 'vanilla') {
       console.time('extension_download');
       await extensionDownload();
       console.timeEnd('extension_download');

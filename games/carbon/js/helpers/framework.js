@@ -24,6 +24,7 @@ function parseVersion(input) {
   // branch aliases
   if (/^public$/.test(v) || /^release$/.test(v)) out.branch = 'public';
   else if (/^staging$/.test(v)) out.branch = 'staging';
+  else if (v === 'new-engine') out.branch = 'new-engine';
   // Aux01 beta branch has moved to 'aux01-staging'; normalize common aliases (including plain 'aux') to that branch
   else if (/^aux(?:0?1)?(?:-staging)?$/.test(v) || /^aux-?1(?:-staging)?$/.test(v)) out.branch = 'aux01-staging';
   else if (/aux0?2/.test(v) || /aux-?2/.test(v)) out.branch = 'aux02';
@@ -70,6 +71,9 @@ function getEffectiveFramework() {
   if (!rawVersion) return lc(rawFramework) || 'vanilla';
 
   if (platform === 'vanilla') return 'vanilla';
+  if (ver.branch === 'new-engine' && (platform === 'carbon' || platform === 'oxide')) {
+    return `${platform}-ferrite`;
+  }
 
   if (platform === 'oxide') {
     return ver.branch === 'staging' ? 'oxide-staging' : 'oxide';
@@ -118,6 +122,16 @@ function validateFrameworkVersion() {
 
   const platform = normalizePlatform(rawFramework);
   const ver = parseVersion(rawVersion);
+
+  if (ver.branch === 'new-engine') {
+    if (!['vanilla', 'carbon', 'oxide'].includes(platform)) {
+      return { ok: false, message: "VERSION 'new-engine' requires FRAMEWORK 'Vanilla', 'Carbon', or 'Oxide'." };
+    }
+    if (platform !== 'vanilla' && process.env.MODDING_ROOT && process.env.MODDING_ROOT !== platform) {
+      return { ok: false, message: `VERSION 'new-engine' requires MODDING_ROOT '${platform}' with ${platform}.` };
+    }
+    return { ok: true };
+  }
 
   if (platform === 'oxide') {
     const unsupportedBranch = !(['public', 'staging', 'aux01-staging'].includes(ver.branch));

@@ -11,13 +11,14 @@ DOWNLOAD_METHOD="${DOWNLOAD_METHOD:-${download_method:-SteamCMD}}"
 METHOD_LC="$(echo "${DOWNLOAD_METHOD}" | tr '[:upper:]' '[:lower:]')"
 
 # Resolve branch from VERSION (preferred) or legacy FRAMEWORK
-# Accepts public | aux01-staging | aux01 | aux1 | aux-1 | aux02 | aux2 | aux-2 | aux03 | aux3 | aux-3 | staging (default: public)
+# Accepts public, staging, new-engine, and the Aux aliases below.
 BRANCH="public"
 if [ -n "${VERSION:-}" ]; then
   _ver=$(echo "${VERSION}" | tr '[:upper:]' '[:lower:]')
   case "${_ver}" in
     release|*public*)  BRANCH="public" ;;
     staging)   BRANCH="staging" ;;
+    new-engine) BRANCH="new-engine" ;;
     aux01-staging|aux01|aux-1|aux1|aux01*) BRANCH="aux01-staging" ;;
     aux02|aux-2|aux2|aux02*) BRANCH="aux02" ;;
     aux03|aux-3|aux3|aux03*) BRANCH="aux03" ;;
@@ -91,7 +92,20 @@ if [ "${METHOD_LC}" = "depotdownloader" ] || [ "${METHOD_LC}" = "dd" ]; then
   /mnt/server/DepotDownloader/DepotDownloader -app "${SRCDS_APPID}" -dir /mnt/server -branch "${BRANCH}" -validate
 else
   echo "Using SteamCMD to download server files (anonymous/default)..."
-  ./steamcmd.sh +force_install_dir /mnt/server +login ${STEAM_USER} ${STEAM_PASS} ${STEAM_AUTH} +app_update ${SRCDS_APPID} ${EXTRA_FLAGS} validate +quit
+  read -r -a extra_flags <<< "${EXTRA_FLAGS:-}"
+  branch_flags=(-beta "${BRANCH}")
+  for index in "${!extra_flags[@]}"; do
+    if [ "${extra_flags[index]:-}" = "-beta" ]; then
+      if [ -z "${VERSION:-}" ]; then
+        # Retain explicit SteamCMD branch flags on legacy eggs.
+        branch_flags=()
+      else
+        unset 'extra_flags[index]' 'extra_flags[index + 1]'
+      fi
+    fi
+  done
+  ./steamcmd.sh +force_install_dir /mnt/server +login ${STEAM_USER} ${STEAM_PASS:-} ${STEAM_AUTH:-} \
+    +app_update "${SRCDS_APPID}" "${branch_flags[@]}" "${extra_flags[@]}" validate +quit
 fi
 
 ## set up 32 bit libraries
