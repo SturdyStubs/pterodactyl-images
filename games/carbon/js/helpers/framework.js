@@ -51,23 +51,24 @@ function deriveFromLegacyFramework(framework) {
   return result;
 }
 
-function getServerBranch() {
-  // Prefer VERSION if provided; fall back to legacy FRAMEWORK
-  const ver = parseVersion(process.env.VERSION);
-  if (process.env.VERSION && process.env.VERSION !== '') return ver.branch;
+function useLegacyFramework() {
+  const version = lc(process.env.VERSION);
+  const framework = lc(process.env.FRAMEWORK);
+  // Updating an older egg adds VERSION=public to existing combined framework values.
+  return !version || (version === 'public' && /^(?:carbon|oxide)-/.test(framework));
+}
 
-  const leg = deriveFromLegacyFramework(process.env.FRAMEWORK || '');
-  return leg.branch;
+function getServerBranch() {
+  if (useLegacyFramework()) return deriveFromLegacyFramework(process.env.FRAMEWORK).branch;
+  return parseVersion(process.env.VERSION).branch;
 }
 
 function getEffectiveFramework() {
   const rawFramework = process.env.FRAMEWORK || '';
-  const rawVersion = process.env.VERSION || '';
-  const platform = normalizePlatform(rawFramework);
-  const ver = parseVersion(rawVersion);
+  if (useLegacyFramework()) return lc(rawFramework) || 'vanilla';
 
-  // If VERSION is not set, respect legacy combined values
-  if (!rawVersion) return lc(rawFramework) || 'vanilla';
+  const platform = normalizePlatform(rawFramework);
+  const ver = parseVersion(process.env.VERSION);
 
   if (platform === 'vanilla') return 'vanilla';
   if (ver.branch === 'new-engine' && (platform === 'carbon' || platform === 'oxide')) {
@@ -101,10 +102,7 @@ function applyFrameworkEnv() {
   const effective = getEffectiveFramework();
   const branch = getServerBranch();
 
-  // Only overwrite FRAMEWORK automatically when the admin is using the new split vars
-  if ((process.env.VERSION || '') !== '') {
-    process.env.FRAMEWORK = effective;
-  }
+  process.env.FRAMEWORK = effective;
   process.env.RUST_BRANCH = branch; // expose for shell scripts if desired
 
   Debug(`Framework normalization -> FRAMEWORK: '${before}' => '${process.env.FRAMEWORK}' | VERSION: '${process.env.VERSION || ''}' => branch '${branch}'`);
@@ -116,8 +114,7 @@ function applyFrameworkEnv() {
 function validateFrameworkVersion() {
   const rawFramework = process.env.FRAMEWORK || '';
   const rawVersion = process.env.VERSION || '';
-  // Only enforce when using the new split model
-  if (!rawVersion) return { ok: true };
+  if (useLegacyFramework()) return { ok: true };
 
   const platform = normalizePlatform(rawFramework);
   const ver = parseVersion(rawVersion);

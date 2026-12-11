@@ -10,29 +10,26 @@ SRCDS_APPID=258550
 DOWNLOAD_METHOD="${DOWNLOAD_METHOD:-${download_method:-SteamCMD}}"
 METHOD_LC="$(echo "${DOWNLOAD_METHOD}" | tr '[:upper:]' '[:lower:]')"
 
-# Resolve branch from VERSION (preferred) or legacy FRAMEWORK
-# Accepts public, staging, new-engine, and the Aux aliases below.
+# Older eggs encode the branch in FRAMEWORK. Preserve it when VERSION is blank
+# or the updated egg supplied its default of public.
 BRANCH="public"
-if [ -n "${VERSION:-}" ]; then
-  _ver=$(echo "${VERSION}" | tr '[:upper:]' '[:lower:]')
-  case "${_ver}" in
-    release|*public*)  BRANCH="public" ;;
-    staging)   BRANCH="staging" ;;
-    new-engine) BRANCH="new-engine" ;;
-    aux01-staging|aux01|aux-1|aux1|aux01*) BRANCH="aux01-staging" ;;
-    aux02|aux-2|aux2|aux02*) BRANCH="aux02" ;;
-    aux03|aux-3|aux3|aux03*) BRANCH="aux03" ;;
-    last-month|lastmonth) BRANCH="public" ;;
-    *)         BRANCH="public" ;;
+_ver=$(printf '%s' "${VERSION:-}" | tr '[:upper:]' '[:lower:]')
+_framework=$(printf '%s' "${FRAMEWORK:-}" | tr '[:upper:]' '[:lower:]')
+if [[ -z "$_ver" || ( "$_ver" == public && ( "$_framework" == carbon-* || "$_framework" == oxide-* ) ) ]]; then
+  case "-$_framework-" in
+    *-aux2-*|*-aux02-*|*-aux-2-*) BRANCH="aux02" ;;
+    *-aux3-*|*-aux03-*|*-aux-3-*) BRANCH="aux03" ;;
+    *-aux-*|*-aux1-*|*-aux01-*|*-aux-1-*) BRANCH="aux01-staging" ;;
+    *-staging-*) BRANCH="staging" ;;
   esac
 else
-  FRAMEWORK="${FRAMEWORK:-public}"
-  case "$(echo "${FRAMEWORK}" | tr '[:upper:]' '[:lower:]')" in
-    *aux1*)    BRANCH="aux01-staging" ;;
-    *aux2*)    BRANCH="aux02" ;;
-    *aux3*)    BRANCH="aux03" ;;
-    *staging*) BRANCH="staging" ;;
-    *)         BRANCH="public" ;;
+  case "$_ver" in
+    release|*public*) BRANCH="public" ;;
+    staging) BRANCH="staging" ;;
+    new-engine) BRANCH="new-engine" ;;
+    aux|aux01-staging|aux01|aux-1|aux1|aux01*) BRANCH="aux01-staging" ;;
+    aux02|aux-2|aux2|aux02*) BRANCH="aux02" ;;
+    aux03|aux-3|aux3|aux03*) BRANCH="aux03" ;;
   esac
 fi
 
