@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { prepareGameLog } = require('./js/utils/game_log');
 const { spawn } = require('node:child_process');
+const { createHash } = require('node:crypto');
 const { createInterface } = require('node:readline');
 const WebSocket = require('ws');
 
@@ -88,8 +89,9 @@ function writeLog(line, output, record = true) {
 // suppressing copies from Rust's streams, logfile and WebRCON.
 const recentLines = new Map();
 function serverLine(line, output, source) {
-  const key = line.replace(/^\d{2}:\d{2}:\d{2}\.\d+\s+/, '').trim();
-  if (key) {
+  const text = line.replace(/^\d{2}:\d{2}:\d{2}\.\d+\s+/, '').trim();
+  if (text) {
+    const key = text.length <= 1024 ? text : '\0' + createHash('sha256').update(text).digest('base64');
     const now = Date.now();
     let recent = recentLines.get(key);
     if (!recent || now - recent.time >= 3000) {
