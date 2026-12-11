@@ -41,11 +41,10 @@ function parseVersion(input) {
 function deriveFromLegacyFramework(framework) {
   const f = lc(framework);
   const result = { platform: normalizePlatform(f), branch: 'public', minimal: false, edge: false };
-  if (/staging/.test(f)) result.branch = 'staging';
-  // Legacy FRAMEWORK values that mention aux/aux1 should use the new 'aux01-staging' branch
-  else if (/aux(?:0?1)?/.test(f)) result.branch = 'aux01-staging';
-  else if (/aux0?2/.test(f)) result.branch = 'aux02';
-  else if (/aux0?3/.test(f)) result.branch = 'aux03';
+  if (/(?:^|-)aux-?0?2(?:-|$)/.test(f)) result.branch = 'aux02';
+  else if (/(?:^|-)aux-?0?3(?:-|$)/.test(f)) result.branch = 'aux03';
+  else if (/(?:^|-)aux(?:-?0?1)?(?:-|$)/.test(f)) result.branch = 'aux01-staging';
+  else if (/staging/.test(f)) result.branch = 'staging';
 
   if (/minimal/.test(f)) result.minimal = true;
   if (/edge/.test(f)) result.edge = true;
