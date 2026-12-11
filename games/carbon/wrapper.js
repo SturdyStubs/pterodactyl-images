@@ -35,6 +35,9 @@ const gameStartup = preload ? 'LD_PRELOAD="$AIO_RUST_LD_PRELOAD" ' + startup : s
 
 const usePty = monoLogging && !preventFd;
 console.log('Starting Rust...');
+if (!env.RCON_PASS || /^changeme$/i.test(env.RCON_PASS)) {
+  console.warn('RCON password is missing or still set to the egg default. Rust may disable RCON. Set a unique RCON Password in Startup.');
+}
 const game = spawn(usePty ? 'script' : 'bash',
   usePty ? ['-qfec', gameStartup, '/dev/null'] : ['-lc', gameStartup],
   { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -58,23 +61,34 @@ const latestLog = logFile('latest.log');
 const monoLog = monoLogging ? logFile('mono-debug.log', true) : null;
 const isConnected = () => socket?.readyState === WebSocket.OPEN;
 
-function relay(data, stderr) {
-  monoLog?.write(data);
-  const line = data.toString();
-  if (isConnected() && !stderr && !line.includes('Server startup complete')) return;
-  if (/^Fallback handler could not load library/.test(line) || /Filename:|(?:ERROR|WARNING): Shader /.test(line)) return;
-  if (line.startsWith('Loading Prefab Bundle ')) {
-    if (line === lastProgress) return;
-    lastProgress = line;
-  }
-  process.stdout.write(line);
+function redact(text) {
+  return env.RCON_PASS ? text.replaceAll(env.RCON_PASS, '[redacted]') : text;
 }
-game.stdout.on('data', (data) => relay(data, false));
-game.stderr.on('data', (data) => relay(data, true));
 
+function writeLog(line, output) {
+  const safe = redact(line) + '\n';
+  output.write(safe);
+  latestLog.write(safe);
+  monoLog?.write(safe);
+}
+
+// Keep Rust's own streams attached even after RCON connects. Filter individual
+// lines so a warning cannot disappear alongside unrelated startup output.
+for (const [input, output] of [[game.stdout, process.stdout], [game.stderr, process.stderr]]) {
+  const lines = createInterface({ input, crlfDelay: Infinity });
+  lines.on('line', (line) => {
+    if (line.startsWith('Loading Prefab Bundle ')) {
+      if (line === lastProgress) return;
+      lastProgress = line;
+    }
+    writeLog(line, output);
+  });
+}
+
+const commandIdentifier = 1;
 function send(command) {
   if (!isConnected()) return false;
-  socket.send(JSON.stringify({ Identifier: -1, Message: command, Name: 'WebRcon' }), (error) => {
+  socket.send(JSON.stringify({ Identifier: commandIdentifier, Message: command, Name: 'WebRcon' }), (error) => {
     if (error && !stopping) console.error('Could not send command over RCON.');
   });
   return true;
@@ -161,14 +175,13 @@ function connect() {
   socket.on('open', () => {
     console.log(connectedBefore ? 'Reconnected to RCON.' : 'Connected to RCON. Waiting for Rust to finish starting...');
     connectedBefore = true;
-    send('status');
   });
   socket.on('message', (payload) => {
     try {
-      const message = JSON.parse(payload.toString())?.Message;
-      if (typeof message !== 'string' || !message) return;
-      console.log(message);
-      latestLog.write(message + '\n');
+      const reply = JSON.parse(payload.toString());
+      // Unsolicited RCON broadcasts duplicate messages already in Rust's output.
+      if (reply?.Identifier !== commandIdentifier || typeof reply.Message !== 'string' || !reply.Message) return;
+      writeLog(reply.Message, process.stdout);
     } catch {
       console.error('Ignoring an invalid RCON message.');
     }
