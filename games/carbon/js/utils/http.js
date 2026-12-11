@@ -1,52 +1,65 @@
-const https = require('https');
-const fs = require('fs');
+const https = require('node:https');
+const fs = require('node:fs');
+const path = require('node:path');
+const { pipeline } = require('node:stream/promises');
 
 function fetchStream(url, { maxRedirects = 5, timeoutMs = 300000 } = {}) {
   return new Promise((resolve, reject) => {
-    let redirects = 0;
-    function requestUrl(currentUrl) {
-      const req = https.get(currentUrl, (res) => {
-        // Redirects
+    const signal = AbortSignal.timeout(timeoutMs);
+    function requestUrl(currentUrl, redirects) {
+      const address = new URL(currentUrl);
+      if (address.protocol !== 'https:') {
+        reject(new Error('Download requires HTTPS.'));
+        return;
+      }
+      const req = https.get(address, { signal }, (res) => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          if (redirects++ >= maxRedirects) return reject(new Error('Too many redirects'));
-          res.resume();
-          return requestUrl(res.headers.location);
+          res.destroy();
+          if (redirects >= maxRedirects) {
+            reject(new Error('Too many download redirects.'));
+            return;
+          }
+          try {
+            requestUrl(new URL(res.headers.location, address), redirects + 1);
+          } catch (error) {
+            reject(error);
+          }
+          return;
         }
         if (res.statusCode !== 200) {
-          return reject(new Error(`HTTP ${res.statusCode} for ${currentUrl}`));
+          res.destroy();
+          reject(new Error('HTTP ' + res.statusCode + ' downloading from ' + address.hostname));
+          return;
         }
         resolve(res);
       });
-      req.setTimeout(timeoutMs, () => {
-        req.destroy(new Error('HTTP request timeout'));
-      });
       req.on('error', reject);
     }
-    requestUrl(url);
+    requestUrl(url, 0);
   });
 }
 
 async function fetchToFile(url, filePath, opts) {
-  const stream = await fetchStream(url, opts);
-  await new Promise((resolve, reject) => {
-    const out = fs.createWriteStream(filePath);
-    stream.pipe(out);
-    out.on('finish', resolve);
-    out.on('error', reject);
-    stream.on('error', reject);
-  });
+  const scratch = await fs.promises.mkdtemp(path.join(path.dirname(filePath), '.download-'));
+  const staging = path.join(scratch, 'payload');
+  try {
+    const stream = await fetchStream(url, opts);
+    await pipeline(stream, fs.createWriteStream(staging, { flags: 'wx', mode: 0o600 }));
+    await fs.promises.rename(staging, filePath);
+  } finally {
+    await fs.promises.rm(scratch, { recursive: true, force: true });
+  }
 }
 
 async function fetchString(url, opts) {
   const stream = await fetchStream(url, opts);
-  return new Promise((resolve, reject) => {
-    let data = '';
-    stream.setEncoding('utf8');
-    stream.on('data', (chunk) => (data += chunk));
-    stream.on('end', () => resolve(data));
-    stream.on('error', reject);
-  });
+  stream.setEncoding('utf8');
+  let data = '';
+  for await (const chunk of stream) {
+    data += chunk;
+    if (data.length > 1024) throw new Error('Unexpected public IP response size.');
+  }
+  return data;
 }
 
-module.exports = { fetchToFile, fetchString, fetchStream };
-
+module.exports = { fetchToFile, fetchString };

@@ -1,205 +1,184 @@
 #!/usr/bin/env node
 
-var startupCmd = "";
-const fs = require("fs");
-fs.writeFile("latest.log", "", (err) => {
-	if (err) console.log("Callback error in appendFile:" + err);
-});
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const { createInterface } = require('node:readline');
+const WebSocket = require('ws');
 
-var args = process.argv.splice(process.execArgv.length + 2);
-for (var i = 0; i < args.length; i++) {
-	if (i === args.length - 1) {
-		startupCmd += args[i];
-	} else {
-		startupCmd += args[i] + " ";
-	}
+const startup = process.argv.slice(2).join(' ');
+if (!startup.trim()) {
+  console.error('Specify a startup command.');
+  process.exit(1);
 }
 
-if (startupCmd.length < 1) {
-	console.log("Error: Please specify a startup command.");
-	process.exit();
+const env = { ...process.env };
+const enabled = (value) => /^(1|true|yes|on)$/i.test(value || '');
+const monoLogging = enabled(env.MONO_LOGGING);
+const preventFd = enabled(env.PREVENT_FD);
+env.MONO_DISABLE_IPV6 ||= '1';
+env.DOTNET_SYSTEM_NET_DISABLEIPV6 ||= '1';
+if (monoLogging) {
+  env.MONO_LOG_LEVEL ||= 'debug';
+  env.MONO_LOG_MASK ||= 'all';
+  env.MONO_LOG_DEST ||= 'file:/home/container/mono-debug.log';
+}
+const preload = [
+  preventFd ? '/usr/local/lib/libkeepstdio.so' : null,
+  env.AIO_GAME_PRELOAD,
+  env.LD_PRELOAD,
+].filter(Boolean).join(':');
+delete env.LD_PRELOAD;
+delete env.AIO_GAME_PRELOAD;
+if (preload) env.AIO_RUST_LD_PRELOAD = preload;
+// Apply the preload at launch so Bash can still expand arguments and use file descriptors.
+const gameStartup = preload ? 'LD_PRELOAD="$AIO_RUST_LD_PRELOAD" ' + startup : startup;
+
+const usePty = monoLogging && !preventFd;
+console.log('Starting Rust...');
+const game = spawn(usePty ? 'script' : 'bash',
+  usePty ? ['-qfec', gameStartup, '/dev/null'] : ['-lc', gameStartup],
+  { env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] });
+const consoleInput = createInterface({ input: process.stdin, terminal: false });
+let socket;
+let retry;
+let stopTimer;
+let stopping = false;
+let finished = false;
+let connectedBefore = false;
+let lastProgress;
+
+function logFile(name, append = false) {
+  const flags = fs.constants.O_WRONLY | fs.constants.O_CREAT | (append ? fs.constants.O_APPEND : fs.constants.O_TRUNC)
+    | (fs.constants.O_NOFOLLOW || 0);
+  const stream = fs.createWriteStream(name, { flags, mode: 0o600 });
+  stream.on('error', () => console.error('Could not write ' + name));
+  return stream;
+}
+const latestLog = logFile('latest.log');
+const monoLog = monoLogging ? logFile('mono-debug.log', true) : null;
+const isConnected = () => socket?.readyState === WebSocket.OPEN;
+
+function relay(data, stderr) {
+  monoLog?.write(data);
+  const line = data.toString();
+  if (isConnected() && !stderr && !line.includes('Server startup complete')) return;
+  if (/^Fallback handler could not load library/.test(line) || /Filename:|(?:ERROR|WARNING): Shader /.test(line)) return;
+  if (line.startsWith('Loading Prefab Bundle ')) {
+    if (line === lastProgress) return;
+    lastProgress = line;
+  }
+  process.stdout.write(line);
+}
+game.stdout.on('data', (data) => relay(data, false));
+game.stderr.on('data', (data) => relay(data, true));
+
+function send(command) {
+  if (!isConnected()) return false;
+  socket.send(JSON.stringify({ Identifier: -1, Message: command, Name: 'WebRcon' }), (error) => {
+    if (error && !stopping) console.error('Could not send command over RCON.');
+  });
+  return true;
 }
 
-const seenPercentage = {};
+function signalGame(signal) {
+  if (!game.pid || finished) return;
+  try {
+    // Bash can leave Rust in a child process when the startup command is compound.
+    process.kill(-game.pid, signal);
+  } catch (error) {
+    if (error.code !== 'ESRCH') console.error('Could not signal the Rust process group.');
+  }
+}
 
-function filter(data) {
-    const str = data.toString();
-    if(str.startsWith("Fallback handler could not load library")) return; // Remove fallback
-    if(str.includes("Filename:")) return; //Remove bindings.h
-	if(str.includes("ERROR: Shader ")) return; //Remove shader errors
-	if(str.includes("WARNING: Shader ")) return; //Remove shader errors
-    if (str.startsWith("Loading Prefab Bundle ")) { // Rust seems to spam the same percentage, so filter out any duplicates.
-        const percentage = str.substr("Loading Prefab Bundle ".length);
-        if (seenPercentage[percentage]) return;
-
-        seenPercentage[percentage] = true;
+function stop() {
+  if (stopping || finished) return;
+  stopping = true;
+  clearTimeout(retry);
+  const sentQuit = send('quit');
+  if (!sentQuit) signalGame('SIGTERM');
+  stopTimer = setTimeout(() => {
+    if (sentQuit) {
+      signalGame('SIGTERM');
+      stopTimer = setTimeout(() => signalGame('SIGKILL'), 3000);
+    } else {
+      signalGame('SIGKILL');
     }
-
-    console.log(str);
+  }, sentQuit ? 5000 : 8000);
 }
-
-const { spawn } = require("child_process");
-console.log("Starting Rust...");
-
-// Networking/runtime mitigations for Mono/Unity
-// - Disable IPv6 in Mono to avoid dual-stack socket issues on some hosts
-process.env.MONO_DISABLE_IPV6 = process.env.MONO_DISABLE_IPV6 || '1';
-process.env.DOTNET_SYSTEM_NET_DISABLEIPV6 = process.env.DOTNET_SYSTEM_NET_DISABLEIPV6 || '1';
-// Optional: enable verbose Mono logging via env toggle MONO_LOGGING
-// Accepts: 1/true/yes/on (case-insensitive)
-const _monoLoggingRaw = (process.env.MONO_LOGGING || '').toLowerCase();
-const _monoLogging = _monoLoggingRaw === '1' || _monoLoggingRaw === 'true' || _monoLoggingRaw === 'yes' || _monoLoggingRaw === 'on';
-if (_monoLogging) {
-    process.env.MONO_LOG_LEVEL = process.env.MONO_LOG_LEVEL || 'debug';
-    process.env.MONO_LOG_MASK = process.env.MONO_LOG_MASK || 'all';
-    process.env.MONO_LOG_DEST = process.env.MONO_LOG_DEST || 'file:/home/container/mono-debug.log';
-}
-
-// Optional: prevent stdio fds (0/1/2) from being closed via LD_PRELOAD shim
-// Controlled by PREVENT_FD toggle: 1/true/yes/on
-const _preventFdRaw = (process.env.PREVENT_FD || '').toLowerCase();
-const _preventFd = _preventFdRaw === '1' || _preventFdRaw === 'true' || _preventFdRaw === 'yes' || _preventFdRaw === 'on';
-if (_preventFd) {
-    const preloadPath = '/usr/local/lib/libkeepstdio.so';
-    process.env.LD_PRELOAD = process.env.LD_PRELOAD
-        ? `${preloadPath}:${process.env.LD_PRELOAD}`
-        : preloadPath;
-}
-
-// Prefer keeping stdin (fd 0) open to avoid Mono fd reuse
-// Spawn via bash -lc to preserve shell expansions present in the startup string
-var exited = false;
-// Ensure child stdin (fd 0) is a valid file descriptor (map to /dev/null)
-// This avoids Mono reusing fd 0 for sockets/files and aborting.
-// When MONO_LOGGING is enabled, also run under a PTY via `script` to provide a
-// controlling terminal which further reduces the chance of stdio being closed.
-let usePty = _monoLogging; // tie PTY usage to MONO_LOGGING as requested
-// If PREVENT_FD is enabled, prefer launching directly via bash to avoid any env sanitization by `script`
-if (_preventFd) usePty = false;
-const spawnCmd = usePty ? 'script' : 'bash';
-const spawnArgs = usePty
-    ? ['-qfec', startupCmd, '/dev/null']
-    : ['-lc', startupCmd];
-
-const gameProcess = spawn(spawnCmd, spawnArgs, {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: process.env
+process.on('SIGTERM', stop);
+process.on('SIGINT', stop);
+consoleInput.on('line', (line) => {
+  const command = line.trim();
+  if (!command || stopping) return;
+  if (command.toLowerCase() === 'quit') stop();
+  else if (!send(command)) console.log('RCON is disconnected. Try the command again after it reconnects.');
 });
-// If MONO_LOGGING is enabled, tee raw stdout/stderr to mono-debug.log as a fallback
-let monoLogStream = null;
-if (_monoLogging) {
+
+function cleanup(code) {
+  if (finished) return;
+  finished = true;
+  clearTimeout(retry);
+  clearTimeout(stopTimer);
+  socket?.terminate();
+  consoleInput.close();
+  process.stdin.pause();
+  latestLog.end();
+  monoLog?.end();
+  process.exitCode = code;
+}
+game.on('error', (error) => {
+  console.error('Could not launch Rust: ' + error.message);
+  cleanup(1);
+});
+game.on('close', (code, signal) => {
+  if (!stopping && (signal || code)) {
+    console.error(signal ? 'Rust exited on ' + signal : 'Rust exited with code ' + code + '.');
+  }
+  // Rust uses exit code 255 on some builds after processing an RCON quit.
+  cleanup(stopping && (code === 255 || signal === 'SIGTERM') ? 0 : (code ?? 1));
+});
+
+function connect() {
+  if (stopping || finished) return;
+  const host = env.RCON_IP || '127.0.0.1';
+  const address = host.includes(':') && !host.startsWith('[') ? '[' + host + ']' : host;
+  const port = Number(env.RCON_PORT);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    console.error('RCON is unavailable because RCON_PORT is missing or invalid.');
+    return;
+  }
+
+  try {
+    socket = new WebSocket('ws://' + address + ':' + port + '/' + encodeURIComponent(env.RCON_PASS || ''), {
+      handshakeTimeout: 5000,
+      maxPayload: 8 * 1024 * 1024,
+    });
+  } catch {
+    console.error('RCON is unavailable because its address is invalid.');
+    return;
+  }
+
+  socket.on('open', () => {
+    console.log(connectedBefore ? 'Reconnected to RCON.' : 'Connected to RCON. Waiting for Rust to finish starting...');
+    connectedBefore = true;
+    send('status');
+  });
+  socket.on('message', (payload) => {
     try {
-        monoLogStream = fs.createWriteStream('/home/container/mono-debug.log', { flags: 'a' });
-    } catch (e) {
-        console.log('Failed to open mono-debug.log for writing: ' + (e?.message || e));
+      const message = JSON.parse(payload.toString())?.Message;
+      if (typeof message !== 'string' || !message) return;
+      console.log(message);
+      latestLog.write(message + '\n');
+    } catch {
+      console.error('Ignoring an invalid RCON message.');
     }
+  });
+  // WebSocket errors are followed by close. Retry there to keep one connection timer.
+  socket.on('error', () => {});
+  socket.on('close', () => {
+    if (stopping || finished) return;
+    console.log(connectedBefore ? 'RCON disconnected. Reconnecting...' : 'Waiting for RCON...');
+    retry = setTimeout(connect, 5000);
+  });
 }
-
-gameProcess.stdout.on('data', (data) => {
-    if (monoLogStream) monoLogStream.write(data);
-    filter(data);
-});
-gameProcess.stderr.on('data', (data) => {
-    if (monoLogStream) monoLogStream.write(data);
-    filter(data);
-});
-gameProcess.on('exit', function (code, signal) {
-	exited = true;
-
-	if (code) {
-		console.log("Main game process exited with code " + code);
-		// process.exit(code);
-	}
-    if (monoLogStream) {
-        try { monoLogStream.end(); } catch {}
-    }
-});
-
-function initialListener(data) {
-	const command = data.toString().trim();
-	if (command === 'quit') {
-		gameProcess.kill('SIGTERM');
-	} else {
-		console.log('Unable to run "' + command + '" due to RCON not being connected yet.');
-	}
-}
-process.stdin.resume();
-process.stdin.setEncoding("utf8");
-process.stdin.on('data', initialListener);
-
-process.on('exit', function (code) {
-	if (exited) return;
-
-	console.log("Received request to stop the process, stopping the game...");
-	gameProcess.kill('SIGTERM');
-});
-
-var waiting = true;
-var poll = function () {
-	function createPacket(command) {
-		var packet = {
-			Identifier: -1,
-			Message: command,
-			Name: "WebRcon"
-		};
-		return JSON.stringify(packet);
-	}
-
-	var serverHostname = process.env.RCON_IP ? process.env.RCON_IP : "localhost";
-	var serverPort = process.env.RCON_PORT;
-	var serverPassword = process.env.RCON_PASS;
-	var WebSocket = require("ws");
-	var ws = new WebSocket("ws://" + serverHostname + ":" + serverPort + "/" + serverPassword);
-
-	ws.on("open", function open() {
-		console.log("Connected to RCON. Generating the map now. Please wait until the server status switches to \"Running\".");
-		waiting = false;
-
-		// Hack to fix broken console output
-		ws.send(createPacket('status'));
-
-		process.stdin.removeListener('data', initialListener);
-		gameProcess.stdout.removeListener('data', filter);
-		gameProcess.stderr.removeListener('data', filter);
-		process.stdin.on('data', function (text) {
-			ws.send(createPacket(text));
-		});
-	});
-
-	ws.on("message", function (data, flags) {
-		try {
-			var json = JSON.parse(data);
-			if (json !== undefined) {
-				if (json.Message !== undefined && json.Message.length > 0) {
-					console.log(json.Message);
-					const fs = require("fs");
-					fs.appendFile("latest.log", "\n" + json.Message, (err) => {
-						if (err) console.log("Callback error in appendFile:" + err);
-					});
-				}
-			} else {
-				console.log("Error: Invalid JSON received");
-			}
-		} catch (e) {
-			if (e) {
-				console.log(e);
-			}
-		}
-	});
-
-	ws.on("error", function (err) {
-		waiting = true;
-		console.log("Waiting for RCON to come up...");
-		setTimeout(poll, 5000);
-	});
-
-	ws.on("close", function () {
-		if (!waiting) {
-			console.log("Connection to server closed.");
-
-			exited = true;
-			process.exit();
-		}
-	});
-}
-poll();
+connect();

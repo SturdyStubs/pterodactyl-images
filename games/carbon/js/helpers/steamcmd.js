@@ -1,94 +1,79 @@
-const { Info, Debug } = require('./messages');
+const { Info } = require('./messages');
 const { getServerBranch } = require('./framework');
 const { spawnStreaming } = require('../utils/proc');
-const fs = require('fs');
-const path = require('path');
+const { fetchToFile } = require('../utils/http');
+const fs = require('node:fs/promises');
+const { constants } = require('node:fs');
+const path = require('node:path');
 
-function deleteSteamApps() {
-  Debug('Deleting SteamApps Folder as a precaution...');
-  try { fs.rmSync('/home/container/steamapps', { recursive: true, force: true }); } catch {}
-}
+const home = '/home/container';
+const app = '258550';
+const downloaderPath = path.join(home, 'DepotDownloader/DepotDownloader');
 
 function getDownloadMethod() {
-  const raw = (process.env.DOWNLOAD_METHOD || process.env.download_method || 'SteamCMD').toString();
-  const method = raw.trim().toLowerCase();
-  if (method === 'depotdownloader' || method === 'depot' || method === 'dd') return 'DepotDownloader';
-  return 'SteamCMD';
+  const method = (process.env.DOWNLOAD_METHOD || process.env.download_method || 'SteamCMD').trim().toLowerCase();
+  return ['depotdownloader', 'depot', 'dd'].includes(method) ? 'DepotDownloader' : 'SteamCMD';
 }
 
 async function ensureDepotDownloader() {
-  const baseDir = '/home/container';
-  const binDir = path.join(baseDir, 'DepotDownloader');
-  const binPath = path.join(binDir, 'DepotDownloader');
   try {
-    if (fs.existsSync(binPath)) {
-      Debug('DepotDownloader already present.');
-      return;
-    }
-  } catch {}
+    await fs.access(downloaderPath, constants.X_OK);
+    return;
+  } catch (error) {
+    if (error.code !== 'ENOENT' && error.code !== 'EACCES') throw error;
+  }
 
-  Info('DepotDownloader not found. Downloading...');
-  const url = 'https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_3.4.0/DepotDownloader-linux-x64.zip';
-  const zipPath = path.join(baseDir, 'DepotDownloader.zip');
-
-  // Download archive
-  await spawnStreaming('curl', ['-L', '-o', zipPath, url], { cwd: baseDir });
-  // Prepare directory
-  try { fs.rmSync(binDir, { recursive: true, force: true }); } catch {}
-  try { fs.mkdirSync(binDir, { recursive: true }); } catch {}
-  // Unzip
-  await spawnStreaming('unzip', ['-o', zipPath, '-d', binDir], { cwd: baseDir });
-  // Ensure executable
-  await spawnStreaming('chmod', ['+x', binPath], { cwd: baseDir });
-  // Cleanup
-  try { fs.rmSync(zipPath, { force: true }); } catch {}
+  Info('Installing DepotDownloader...');
+  const staging = await fs.mkdtemp(path.join(home, '.aio-depotdownloader-'));
+  try {
+    const zip = path.join(staging, 'download.zip');
+    const extracted = path.join(staging, 'extracted');
+    const url = 'https://github.com/SteamRE/DepotDownloader/releases/download/DepotDownloader_3.4.0/DepotDownloader-linux-x64.zip';
+    await fetchToFile(url, zip);
+    await spawnStreaming('unzip', ['-q', zip, '-d', extracted], { cwd: home });
+    const binary = path.join(extracted, 'DepotDownloader');
+    await fs.chmod(binary, 0o755);
+    // Keep any partial directory or logs from an older install and only overlay after extraction succeeds.
+    await fs.cp(extracted, path.dirname(downloaderPath), { recursive: true, force: true });
+  } finally {
+    await fs.rm(staging, { recursive: true, force: true });
+  }
 }
 
-async function DepotDownloader_Validate() {
-  Debug('Inside Function: DepotDownloader_Validate()');
-  await ensureDepotDownloader();
+async function updateServer(validate) {
   const branch = getServerBranch();
-  const label = `${branch.toUpperCase()} Files`;
-  Info(`Downloading ${label} - Validation On!`);
-  const args = ['-app', '258550', '-dir', '/home/container', '-branch', branch, '-validate'];
-  await spawnStreaming('/home/container/DepotDownloader/DepotDownloader', args, { cwd: '/home/container' });
-}
-
-async function DepotDownloader_No_Validation() {
-  Debug('Inside Function: DepotDownloader_No_Validation()');
-  await ensureDepotDownloader();
-  const branch = getServerBranch();
-  const label = `${branch.toUpperCase()} Files`;
-  Info(`Downloading ${label} - Validation Off!`);
-  const args = ['-app', '258550', '-dir', '/home/container', '-branch', branch];
-  await spawnStreaming('/home/container/DepotDownloader/DepotDownloader', args, { cwd: '/home/container' });
-}
-
-async function SteamCMD_Validate() {
-  Debug('Inside Function: SteamCMD_Validate()');
-  const method = getDownloadMethod();
-  if (method === 'DepotDownloader') {
-    await DepotDownloader_Validate();
+  Info('Downloading ' + branch.toUpperCase() + ' files with validation ' + (validate ? 'enabled' : 'disabled'));
+  if (getDownloadMethod() === 'DepotDownloader') {
+    await ensureDepotDownloader();
+    const args = ['-app', app, '-dir', home, '-branch', branch];
+    if (validate) args.push('-validate');
+    await spawnStreaming(downloaderPath, args, { cwd: home });
     return;
   }
-  // Default: SteamCMD
-  deleteSteamApps();
-  const branch = getServerBranch();
-  Info(`Downloading ${branch.toUpperCase()} Files - Validation On!`);
-  await spawnStreaming('./steamcmd/steamcmd.sh', ['+force_install_dir', '/home/container', '+login', 'anonymous', '+app_update', '258550', '-beta', branch, 'validate', '+quit'], { cwd: '/home/container' });
+
+  const args = ['+force_install_dir', home, '+@ShutdownOnFailedCommand', '1', '+login', 'anonymous', '+app_update', app, '-beta', branch];
+  if (validate) args.push('validate');
+  args.push('+quit');
+
+  let trailing = '';
+  let succeeded = false;
+  let failed = false;
+  await spawnStreaming('./steamcmd/steamcmd.sh', args, {
+    cwd: home,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    onOutput(chunk) {
+      const output = trailing + chunk.toString();
+      succeeded ||= /Success!\s+App '258550' (?:fully installed|already up to date)/i.test(output);
+      failed ||= /ERROR!\s+Failed to (?:install app|set beta|update app)/i.test(output);
+      trailing = output.slice(-512);
+    },
+  });
+  if (!succeeded || failed) {
+    throw new Error('SteamCMD could not confirm installation of Rust branch ' + branch + '. Check the update log.');
+  }
 }
 
-async function SteamCMD_No_Validation() {
-  Debug('Inside Function: SteamCMD_No_Validation()');
-  const method = getDownloadMethod();
-  if (method === 'DepotDownloader') {
-    await DepotDownloader_No_Validation();
-    return;
-  }
-  // Default: SteamCMD
-  const branch = getServerBranch();
-  Info(`Downloading ${branch.toUpperCase()} Files - Validation Off!`);
-  await spawnStreaming('./steamcmd/steamcmd.sh', ['+force_install_dir', '/home/container', '+login', 'anonymous', '+app_update', '258550', '-beta', branch, '+quit'], { cwd: '/home/container' });
-}
+const SteamCMD_Validate = () => updateServer(true);
+const SteamCMD_No_Validation = () => updateServer(false);
 
 module.exports = { SteamCMD_Validate, SteamCMD_No_Validation };

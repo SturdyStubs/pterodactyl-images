@@ -1,123 +1,73 @@
-const { Debug, Info, Error, Success } = require('../helpers/messages');
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { constants } = require('node:fs');
+const { Info, Success } = require('../helpers/messages');
 const { Check_Modding_Root_Folder } = require('../helpers/modding_root_update');
-const { fetchStream } = require('../utils/http');
-const { spawn } = require('child_process');
+const { fetchToFile } = require('../utils/http');
+const { spawnStreaming } = require('../utils/proc');
 
-function doorstopStartupCarbon(modifiedStartup) {
-  process.env.DOORSTOP_ENABLED = '1';
-  process.env.DOORSTOP_TARGET_ASSEMBLY = `${process.cwd()}/${process.env.MODDING_ROOT}/managed/Carbon.Preloader.dll`;
-  return `LD_PRELOAD=${process.cwd()}/libdoorstop.so ${modifiedStartup}`;
-}
+const releases = 'https://github.com/CarbonCommunity/Carbon/releases/download/';
+const builds = {
+  carbon: ['production_build', 'Release'],
+  'carbon-minimal': ['production_build', 'Minimal'],
+  'carbon-edge': ['edge_build', 'Debug'],
+  'carbon-edge-minimal': ['edge_build', 'Minimal'],
+  'carbon-staging': ['rustbeta_staging_build', 'Debug'],
+  'carbon-staging-minimal': ['rustbeta_staging_build', 'Minimal'],
+  'carbon-aux1': ['rustbeta_aux01_build', 'Debug'],
+  'carbon-aux1-minimal': ['rustbeta_aux01_build', 'Minimal'],
+  'carbon-aux2': ['rustbeta_aux02_build', 'Debug'],
+  'carbon-aux2-minimal': ['rustbeta_aux02_build', 'Minimal'],
+  'carbon-aux3': ['rustbeta_aux03_build', 'Debug'],
+  'carbon-aux3-minimal': ['rustbeta_aux03_build', 'Minimal'],
+  'carbon-ferrite': ['edge_3.0_build', 'Debug.Ferrite'],
+};
 
-async function updateCarbon(modifiedStartup) {
-  Debug('-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=');
-  Debug('Inside /sections/update_carbon.js');
-  Debug('Trying to update Carbon...');
+async function updateCarbon(startup) {
+  const framework = process.env.FRAMEWORK;
+  if (!Object.hasOwn(builds, framework)) return startup;
+  const build = builds[framework];
 
-  if (process.env.FRAMEWORK === 'carbon-ferrite') {
-    const rustExecutable = /^\.\/RustDedicated(?=\s|$)/;
-    if (!rustExecutable.test(modifiedStartup) && !/^\.\/RustCarbonDedicated(?=\s|$)/.test(modifiedStartup)) {
-      throw new Error('Carbon on new-engine requires a startup command beginning with ./RustDedicated or ./RustCarbonDedicated.');
-    }
-    if (process.env.FRAMEWORK_UPDATE === '1') {
-      Info('Updating Carbon Edge 3.0 for Ferrite...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/edge_3.0_build/Carbon.Linux.Debug.Ferrite.tar.gz');
-      Success('Done updating Carbon for Ferrite!');
-    }
-    return modifiedStartup.replace(rustExecutable, './RustCarbonDedicated');
+  const ferrite = framework === 'carbon-ferrite';
+  if (ferrite && !/^\.\/Rust(?:Carbon)?Dedicated(?=\s|$)/.test(startup)) {
+    throw new Error('Carbon on new-engine requires a startup command beginning with ./RustDedicated or ./RustCarbonDedicated.');
   }
 
   if (process.env.FRAMEWORK_UPDATE === '1') {
-    const fw = process.env.FRAMEWORK || '';
-    if (fw === 'carbon') {
-      Info('Updating Carbon...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon.Core/releases/download/production_build/Carbon.Linux.Release.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
-    } else if (fw === 'carbon-minimal') {
-      Info('Updating Carbon Minimal...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/production_build/Carbon.Linux.Minimal.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
-    } else if (fw === 'carbon-edge') {
-      Info('Updating Carbon Edge...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/edge_build/Carbon.Linux.Debug.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
-    } else if (fw === 'carbon-edge-minimal') {
-      Info('Updating Carbon Edge Minimal...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/edge_build/Carbon.Linux.Minimal.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
-    } else if (fw === 'carbon-staging') {
-      Info('Updating Carbon Staging...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/rustbeta_staging_build/Carbon.Linux.Debug.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
-    } else if (fw === 'carbon-staging-minimal') {
-      Info('Updating Carbon Staging Minimal...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/rustbeta_staging_build/Carbon.Linux.Minimal.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
-    } else if (fw === 'carbon-aux1') {
-      Info('Updating Carbon Aux1...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/rustbeta_aux01_build/Carbon.Linux.Debug.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
-    } else if (fw === 'carbon-aux1-minimal') {
-      Info('Updating Carbon Aux1 Minimal...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/rustbeta_aux01_build/Carbon.Linux.Minimal.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
-    } else if (fw === 'carbon-aux2') {
-      Info('Updating Carbon Aux2...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/rustbeta_aux02_build/Carbon.Linux.Debug.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
-    } else if (fw === 'carbon-aux2-minimal') {
-      Info('Updating Carbon Aux2 Minimal...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/rustbeta_aux02_build/Carbon.Linux.Minimal.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
-    } else if (fw === 'carbon-aux3-minimal') {
-      Info('Updating Carbon Aux3 Minimal...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/rustbeta_aux03_build/Carbon.Linux.Debug.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
-    } else if (fw === 'carbon-aux3') {
-      Info('Updating Carbon Aux3 Minimal...');
-      await streamTarGz('https://github.com/CarbonCommunity/Carbon/releases/download/rustbeta_aux03_build/Carbon.Linux.Minimal.tar.gz');
-      Check_Modding_Root_Folder();
-      Success('Done updating Carbon!');
-      modifiedStartup = doorstopStartupCarbon(modifiedStartup);
+    const [tag, variant] = build;
+    const staging = await fs.mkdtemp('/home/container/.aio-carbon-');
+    try {
+      const archive = path.join(staging, 'carbon.tar.gz');
+      Info('Updating ' + framework);
+      await fetchToFile(releases + tag + '/Carbon.Linux.' + variant + '.tar.gz', archive);
+      await spawnStreaming('tar', ['-tzf', archive], { cwd: '/home/container', stdio: ['ignore', 'ignore', 'inherit'] });
+      await spawnStreaming('tar', ['--no-same-owner', '-xzf', archive], { cwd: '/home/container' });
+      if (!ferrite) Check_Modding_Root_Folder();
+    } finally {
+      await fs.rm(staging, { recursive: true, force: true });
     }
-  } else {
-    Error('Skipping framework auto update! Did you mean to do this? If not set the Framework Update variable to true!');
+    Success('Carbon update complete.');
   }
 
-  return modifiedStartup;
-}
+  // Disabling framework updates keeps the installed framework in use.
+  if (ferrite) {
+    await fs.access('/home/container/RustCarbonDedicated', constants.X_OK);
+    return startup.replace(/^\.\/RustDedicated(?=\s|$)/, './RustCarbonDedicated');
+  }
+  const root = process.env.MODDING_ROOT || 'carbon';
+  const doorstop = '/home/container/libdoorstop.so';
+  const preloader = path.join('/home/container', root, 'managed/Carbon.Preloader.dll');
+  try {
+    await fs.access(doorstop, constants.R_OK);
+    await fs.access(preloader, constants.R_OK);
+  } catch {
+    throw new Error('Carbon is selected but missing. Enable Framework Update to install it.');
+  }
 
-async function streamTarGz(url) {
-  const res = await fetchStream(url);
-  await new Promise((resolve, reject) => {
-    const tar = spawn('tar', ['-xz', '-f', '-'], { cwd: '/home/container' });
-    res.pipe(tar.stdin);
-    tar.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`tar exited with ${code}`))));
-    tar.on('error', reject);
-    res.on('error', reject);
-  });
+  process.env.DOORSTOP_ENABLED = '1';
+  process.env.DOORSTOP_TARGET_ASSEMBLY = preloader;
+  process.env.AIO_GAME_PRELOAD = doorstop;
+  return startup;
 }
 
 module.exports = { updateCarbon };

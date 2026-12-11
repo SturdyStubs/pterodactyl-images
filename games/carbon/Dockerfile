@@ -36,7 +36,7 @@ RUN         mkdir -p /out \
             && strip /out/libkeepstdio.so
 
 # Final stage
-FROM        --platform=$TARGETOS/$TARGETARCH debian:trixie-slim
+FROM        node:24-trixie-slim
 
 LABEL       author="SturdyStubs" maintainer="BippyMiester"
 LABEL       org.opencontainers.image.source="https://github.com/SturdyStubs/pterodactyl-images"
@@ -61,18 +61,8 @@ RUN         dpkg --add-architecture i386 \
                 libsdl2-2.0-0:i386 \
                 lib32gcc-s1 \
                 lib32stdc++6 \
-                gnupg \
+                tini \
             && rm -rf /var/lib/apt/lists/*
-
-# Install Node.js 20.x via NodeSource (clean up after)
-RUN         set -eux; \
-            curl -fsSL https://deb.nodesource.com/setup_20.x -o /tmp/nodesource_setup.sh; \
-            bash /tmp/nodesource_setup.sh; \
-            apt-get update; \
-            apt-get install -y --no-install-recommends nodejs; \
-            rm -f /tmp/nodesource_setup.sh; \
-            apt-get purge -y --auto-remove gnupg; \
-            rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/*
 
 # Copy LD_PRELOAD shim from builder
 COPY        --from=builder /out/libkeepstdio.so /usr/local/lib/libkeepstdio.so
@@ -82,7 +72,7 @@ RUN         set -eux; \
             mkdir -p /node_modules /tmp/ws; \
             cd /tmp/ws; \
             npm init -y > /dev/null 2>&1; \
-            npm install --omit=dev --no-audit --no-fund --loglevel=error ws; \
+            npm install --omit=dev --ignore-scripts --no-audit --no-fund --loglevel=error ws@8.23.2; \
             mv node_modules/ws /node_modules/; \
             cd /; \
             rm -rf /tmp/ws; \
@@ -101,4 +91,5 @@ COPY        ./wrapper.js /wrapper.js
 COPY        ./entrypoint.js /entrypoint.js
 COPY        ./js /js
 
+ENTRYPOINT  [ "/usr/bin/tini", "--" ]
 CMD         [ "node", "/entrypoint.js" ]

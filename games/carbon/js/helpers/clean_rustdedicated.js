@@ -21,7 +21,7 @@ function Clean_RustDedicated() {
   Debug(`OXIDEREF: ${OXIDEREF}`);
   Debug(`DEST_DIR: ${DEST_DIR}`);
 
-  const fw = process.env.FRAMEWORK || '';
+  const fw = process.env.RUST_BRANCH === 'new-engine' ? 'vanilla' : (process.env.FRAMEWORK || '');
   if (/carbon/.test(fw)) {
     Debug('Carbon Framework Detected!');
     Info('Moving Oxide Extensions to Carbon Directory...');

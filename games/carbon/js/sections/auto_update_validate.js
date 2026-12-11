@@ -18,8 +18,8 @@ async function autoUpdateValidate(CARBONSWITCH) {
     return;
   }
 
-  if (CARBONSWITCH === 'TRUE') {
-    Info('Carbon Switch Detected!');
+  if (CARBONSWITCH) {
+    Info('Framework switch detected.');
     Info('Forcing validation of game server...');
     await SteamCMD_Validate();
     Clean_RustDedicated();

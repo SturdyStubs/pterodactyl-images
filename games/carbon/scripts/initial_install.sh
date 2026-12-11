@@ -85,6 +85,11 @@ export HOME=/mnt/server
 # If DepotDownloader method selected, install and use it for server files
 if [ "${METHOD_LC}" = "depotdownloader" ] || [ "${METHOD_LC}" = "dd" ]; then
   echo "Using DepotDownloader to download server files (anonymous)..."
+  # The SteamCMD bootstrap archive does not contain the Steam client libraries.
+  # Initialize it on a fresh install even when DepotDownloader downloads the game.
+  if [[ ! -s linux32/steamclient.so || ! -s linux64/steamclient.so ]]; then
+    ./steamcmd.sh +quit
+  fi
   install_depotdownloader
   /mnt/server/DepotDownloader/DepotDownloader -app "${SRCDS_APPID}" -dir /mnt/server -branch "${BRANCH}" -validate
 else

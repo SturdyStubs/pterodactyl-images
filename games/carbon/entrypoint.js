@@ -1,5 +1,4 @@
 #!/usr/bin/env node
-const path = require('path');
 const { Debug, Info, Error } = require('./js/helpers/messages');
 const { splash } = require('./js/screens/splash_screen');
 const { endScreen } = require('./js/screens/end_screen');
@@ -32,9 +31,6 @@ const { spawn } = require('child_process');
     }
 
     applyFrameworkEnv();
-    if (process.env.RUST_BRANCH === 'new-engine' && process.env.FRAMEWORK.endsWith('-ferrite') && !process.env.MODDING_ROOT) {
-      process.env.MODDING_ROOT = process.env.FRAMEWORK.replace(/-ferrite$/, '');
-    }
 
     // App public IP fix
     console.time('app_public_ip');
@@ -90,9 +86,16 @@ const { spawn } = require('child_process');
     // Run the server via wrapper.js
     const args = ['/wrapper.js', MODIFIED_STARTUP];
     const child = spawn('node', args, { stdio: 'inherit', env: process.env });
+    const stop = (signal) => child.kill(signal);
+    const terminate = () => stop('SIGTERM');
+    const interrupt = () => stop('SIGINT');
+    process.on('SIGTERM', terminate);
+    process.on('SIGINT', interrupt);
+    child.on('error', (error) => Error('Could not start the Rust wrapper: ' + error.message, 1));
     child.on('exit', (code, signal) => {
-      if (typeof code === 'number') process.exit(code);
-      process.exit(0);
+      process.removeListener('SIGTERM', terminate);
+      process.removeListener('SIGINT', interrupt);
+      process.exit(typeof code === 'number' ? code : signal === 'SIGTERM' ? 143 : 1);
     });
   } catch (e) {
     Error(e?.message || String(e), 1);

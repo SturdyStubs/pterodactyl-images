@@ -3,7 +3,8 @@ const { getServerBranch } = require('../helpers/framework');
 const { Check_Modding_Root_Folder } = require('../helpers/modding_root_update');
 const { fetchToFile } = require('../utils/http');
 const { spawnStreaming } = require('../utils/proc');
-const fs = require('fs');
+const fs = require('node:fs/promises');
+const path = require('node:path');
 
 async function updateOxide() {
   Debug('-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=');
@@ -27,9 +28,15 @@ async function updateOxide() {
         label = 'uMod Aux01';
       }
       Info(`Updating ${label}...`);
-      await fetchToFile(url, '/home/container/umod.zip');
-      await spawnStreaming('unzip', ['-o', '-q', 'umod.zip'], { cwd: '/home/container' });
-      try { fs.unlinkSync('/home/container/umod.zip'); } catch {}
+      const staging = await fs.mkdtemp('/home/container/.aio-oxide-');
+      try {
+        const archive = path.join(staging, 'oxide.zip');
+        await fetchToFile(url, archive);
+        await spawnStreaming('unzip', ['-tq', archive], { cwd: '/home/container' });
+        await spawnStreaming('unzip', ['-o', '-q', archive], { cwd: '/home/container' });
+      } finally {
+        await fs.rm(staging, { recursive: true, force: true });
+      }
       if (branch !== 'new-engine') {
         Check_Modding_Root_Folder();
         Info("If you intend to use a different folder name, you'll need to wait until the server boots and the oxide folder is created to rename it.");

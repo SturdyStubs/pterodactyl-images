@@ -1,40 +1,39 @@
-const fs = require('fs');
-const { Info, Debug, Error, Warn, Success } = require('../helpers/messages');
+const fs = require('node:fs');
+const path = require('node:path');
+const { Info } = require('../helpers/messages');
+const { normalizePlatform } = require('../helpers/framework');
 
 function moddingRootCheck() {
-  Debug('-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=-=');
-  Debug('Inside of /sections/modding_root_check.js');
+  const platform = normalizePlatform(process.env.FRAMEWORK);
+  if (!['carbon', 'oxide'].includes(platform)) return;
 
-  Info('Checking Modding Root Folder...');
-  const FRAMEWORK = process.env.FRAMEWORK || '';
-  const MODDING_ROOT = process.env.MODDING_ROOT || '';
-
-  Debug(`Modding Framework is set to: ${FRAMEWORK}`);
-
-  if (/carbon/.test(FRAMEWORK) || /oxide/.test(FRAMEWORK)) {
-    Debug(`MODDING ROOT DIRECTORY set to '${MODDING_ROOT}' for framework '${FRAMEWORK}'.`);
-
-    if (/carbon/.test(FRAMEWORK) && /oxide/.test(MODDING_ROOT)) {
-      Error(`ERROR: The modding root '${MODDING_ROOT}' contains the word oxide, but yet you're using the '${FRAMEWORK}'. Please change the name to something that doesn't contain the word oxide.\n`, 1);
-    } else if (/oxide/.test(FRAMEWORK) && /carbon/.test(MODDING_ROOT)) {
-      Error(`ERROR: The modding root '${MODDING_ROOT}' contains the word carbon, but yet you're using the '${FRAMEWORK}'. Please change the name to something that doesn't contain the word carbon.\n`, 1);
-    }
-
-    try {
-      if (!fs.existsSync(`/home/container/${MODDING_ROOT}`)) {
-        Info(`Creating directory named ${MODDING_ROOT}...`);
-        fs.mkdirSync(`/home/container/${MODDING_ROOT}`, { recursive: true });
-        Success(`Successfully created directory named ${MODDING_ROOT}.`);
-      } else {
-        Warn(`${MODDING_ROOT} already exists!`);
-      }
-    } catch (e) {
-      Error(`ERROR: Failed to create the MODDING ROOT DIRECTORY '${MODDING_ROOT}'. Please check your permissions or the directory path.\n`, 1);
-    }
+  const requested = process.env.MODDING_ROOT || platform;
+  const parts = requested.split('/');
+  if (parts.some((part) => !part || part === '.' || part === '..' || /[\\\x00-\x1f\x7f]/.test(part))) {
+    throw new Error('Modding Root Directory must be a relative path inside the server folder.');
+  }
+  const opposite = platform === 'carbon' ? 'oxide' : 'carbon';
+  if (requested.toLowerCase().includes(opposite)) {
+    throw new Error('Modding Root Directory cannot contain the other framework name.');
   }
 
-  Success('Modding Root Folder Exists Check Complete!');
+  // Check each segment before traveling through it, including existing symlinks.
+  const home = fs.realpathSync('/home/container');
+  let current = home;
+  for (const part of parts) {
+    const next = path.join(current, part);
+    try {
+      fs.mkdirSync(next);
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+    }
+    current = fs.realpathSync(next);
+    if (!current.startsWith(home + path.sep) || !fs.statSync(current).isDirectory()) {
+      throw new Error('Modding Root Directory must be a directory inside the server folder.');
+    }
+  }
+  process.env.MODDING_ROOT = requested;
+  Info('Using modding root directory ' + requested);
 }
 
 module.exports = { moddingRootCheck };
-
