@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
 const fs = require('node:fs');
+const path = require('node:path');
+const { prepareGameLog } = require('./js/utils/game_log');
 const { spawn } = require('node:child_process');
 const { createInterface } = require('node:readline');
 const WebSocket = require('ws');
@@ -34,6 +36,10 @@ if (preload) env.AIO_RUST_LD_PRELOAD = preload;
 const gameStartup = preload ? 'LD_PRELOAD="$AIO_RUST_LD_PRELOAD" ' + startup : startup;
 
 const usePty = monoLogging && !preventFd;
+// Ferrite sends some engine and framework output only to its native logfile.
+const nativeLog = env.RUST_BRANCH === 'new-engine' && env.AIO_GAME_LOG;
+const gameLog = nativeLog ? prepareGameLog(nativeLog) : null;
+const nativePath = nativeLog ? path.resolve(nativeLog) : null;
 console.log('Starting Rust...');
 if (!env.RCON_PASS || /^changeme$/i.test(env.RCON_PASS)) {
   console.warn('RCON password is missing or still set to the egg default. Rust may disable RCON. Set a unique RCON Password in Startup.');
@@ -57,20 +63,43 @@ function logFile(name, append = false) {
   stream.on('error', () => console.error('Could not write ' + name));
   return stream;
 }
-const latestLog = logFile('latest.log');
-const monoLog = monoLogging ? logFile('mono-debug.log', true) : null;
+const latestLog = nativePath === path.resolve('latest.log') ? null : logFile('latest.log');
+const monoLog = monoLogging && nativePath !== path.resolve('mono-debug.log') ? logFile('mono-debug.log', true) : null;
 const isConnected = () => socket?.readyState === WebSocket.OPEN;
 
 function redact(text) {
   return env.RCON_PASS ? text.replaceAll(env.RCON_PASS, '[redacted]') : text;
 }
 
-function writeLog(line, output) {
+function writeLog(line, output, record = true) {
   const safe = redact(line) + '\n';
   output.write(safe);
-  latestLog.write(safe);
-  monoLog?.write(safe);
+  if (record) {
+    latestLog?.write(safe);
+    monoLog?.write(safe);
+  }
 }
+
+// The two native sources can report the same line at slightly different times.
+const recentNativeLines = new Map();
+function nativeLine(line, output, source) {
+  if (gameLog) {
+    const key = line.replace(/^\d{2}:\d{2}:\d{2}\.\d+\s+/, '').trim();
+    if (key) {
+      const now = Date.now();
+      const other = recentNativeLines.get(key);
+      if (other && other.source !== source && now - other.time < 3000) {
+        recentNativeLines.delete(key);
+        return;
+      }
+      recentNativeLines.delete(key);
+      recentNativeLines.set(key, { source, time: now });
+      if (recentNativeLines.size > 2048) recentNativeLines.delete(recentNativeLines.keys().next().value);
+    }
+  }
+  writeLog(line, output, source !== 'file');
+}
+const finishGameLog = gameLog?.follow((line) => nativeLine(line, process.stdout, 'file'));
 
 // Keep Rust's own streams attached even after RCON connects. Filter individual
 // lines so a warning cannot disappear alongside unrelated startup output.
@@ -81,7 +110,7 @@ for (const [input, output] of [[game.stdout, process.stdout], [game.stderr, proc
       if (line === lastProgress) return;
       lastProgress = line;
     }
-    writeLog(line, output);
+    nativeLine(line, output, 'stream');
   });
 }
 
@@ -136,7 +165,8 @@ function cleanup(code) {
   socket?.terminate();
   consoleInput.close();
   process.stdin.pause();
-  latestLog.end();
+  finishGameLog?.();
+  latestLog?.end();
   monoLog?.end();
   process.exitCode = code;
 }
