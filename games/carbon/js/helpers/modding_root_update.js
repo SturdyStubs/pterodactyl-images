@@ -14,7 +14,12 @@ function moveContents(source, target, includeHidden = false) {
   }
 
   fs.mkdirSync(target, { recursive: true });
-  if (fs.realpathSync(source) === fs.realpathSync(target)) return;
+  const sourceDir = fs.realpathSync(source);
+  const targetDir = fs.realpathSync(target);
+  if (sourceDir === targetDir) return;
+  if (targetDir.startsWith(sourceDir + path.sep) || sourceDir.startsWith(targetDir + path.sep)) {
+    throw new Error('The framework source and custom modding directories cannot be nested.');
+  }
 
   for (const entry of entries) {
     if (!includeHidden && entry.name.startsWith('.')) continue;

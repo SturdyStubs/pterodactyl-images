@@ -79,7 +79,8 @@ RUN         set -eux; \
             npm cache clean --force
 
 # Define user environment
-RUN         useradd -d /home/container -m container
+RUN         groupmod -n container node \
+            && usermod -l container -d /home/container -m node
 USER        container
 ENV         USER=container HOME=/home/container
 
