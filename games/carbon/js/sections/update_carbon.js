@@ -20,7 +20,7 @@ const builds = {
   'carbon-aux2-minimal': ['rustbeta_aux02_build', 'Minimal'],
   'carbon-aux3': ['rustbeta_aux03_build', 'Debug'],
   'carbon-aux3-minimal': ['rustbeta_aux03_build', 'Minimal'],
-  'carbon-ferrite': ['edge_3.0_build', 'Debug.Ferrite'],
+  'carbon-ferrite': ['ferrite_new_engine_build', 'Debug.Ferrite'],
 };
 
 async function updateCarbon(startup) {
